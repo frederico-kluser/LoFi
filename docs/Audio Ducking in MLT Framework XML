@@ -1,0 +1,257 @@
+# Audio Ducking in MLT Framework XML
+
+**MLT Framework does not support automatic sidechain compression** for audio ducking. After thorough investigation of MLT's filter plugins—including LADSPA (SC4, Calf), FFmpeg avfilter, and SoX—no filter accepts an external sidechain input from another track. FFmpeg's `sidechaincompress` and `sidechaingate` filters exist but are **not exposed** through MLT's avfilter wrapper, which only supports single-input filters. The solution is manual ducking using the `volume` filter with keyframe animation.
+
+## Why automatic ducking isn't available
+
+MLT's audio processing architecture processes tracks sequentially or in parallel but lacks the inter-track audio routing infrastructure required for true sidechain compression. In professional DAWs, a compressor on Track B receives Track A's audio as a "sidechain input" to trigger gain reduction. MLT's filter pipeline doesn't support this signal routing between tracks.
+
+The available compressors in MLT all operate on their own input signal only:
+
+| Filter | Type | Sidechain Support |
+|--------|------|-------------------|
+| `ladspa.1882` (SC4 Stereo) | LADSPA | No - self-compression only |
+| `ladspa.34071` (Calf Sidechain) | LADSPA | Internal frequency-selective only |
+| `avfilter.acompressor` | FFmpeg | No - single input |
+| `avfilter.sidechaincompress` | FFmpeg | Yes, but **NOT available in MLT** |
+
+## Manual ducking with volume filter keyframes
+
+The `volume` filter's `level` property supports animation, enabling precise manual ducking envelopes. This is the only native MLT method for ducking background music under narration.
+
+### Volume filter specification
+
+```xml
+<filter mlt_service="volume">
+  <property name="level">KEYFRAME_STRING</property>
+</filter>
+```
+
+**Property details:**
+- **Name:** `level`
+- **Type:** float (animated)
+- **Unit:** decibels (dB)
+- **Default:** 0 dB (unity gain)
+
+### Keyframe syntax format
+
+```
+frame[interpolation]=value; frame[interpolation]=value; ...
+```
+
+**Time formats supported:**
+- Frame number: `0`, `50`, `300`
+- Timecode: `00:00:05:00` (HH:MM:SS:FF)
+- Clock time: `00:00:02.500` (HH:MM:SS.ms)
+- Relative to end: `-30` (30 frames before end)
+
+**Interpolation symbols:**
+
+| Symbol | Type | Best for |
+|--------|------|----------|
+| `=` | Linear | Simple predictable fades |
+| `-=` | Smooth tight | **Recommended for audio** - no overshoot |
+| `~=` | Smooth loose | Avoid - may overshoot volume targets |
+| `\|=` | Discrete | Instant cuts |
+| `q=` | Exponential out | Natural attack curves |
+| `p=` | Exponential in | Natural release curves |
+
+### Volume level reference
+
+| dB Value | Linear | Use Case |
+|----------|--------|----------|
+| 0 dB | 1.0 | Full volume (no change) |
+| -6 dB | ~0.5 | Light ducking |
+| -12 dB | ~0.25 | **Standard voice-over ducking** |
+| -15 dB | ~0.18 | Heavy ducking |
+| -18 dB | ~0.125 | Significant reduction |
+| -∞ dB | 0.0 | Complete silence |
+
+## Complete working XML example
+
+This example demonstrates music ducking under voice narration at **30fps** over **10 seconds** (300 frames), with narration appearing at frames 100-250.
+
+### Ducking parameters used
+
+- **Duck level:** -12 dB (music drops to ~25% amplitude)
+- **Attack time:** 100ms (~3 frames at 30fps)
+- **Release time:** 800ms (~24 frames at 30fps)
+- **Narration window:** frames 100-250
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<mlt LC_NUMERIC="C" version="7.22.0" producer="main_bin">
+  
+  <!-- Profile: 30fps, 10 seconds -->
+  <profile frame_rate_num="30" frame_rate_den="1" width="1920" height="1080" 
+           sample_aspect_num="1" sample_aspect_den="1" colorspace="709"
+           progressive="1" display_aspect_num="16" display_aspect_den="9"/>
+  
+  <!-- Background Music Producer (continuous, full duration) -->
+  <producer id="music_track" in="0" out="299">
+    <property name="resource">background_music.wav</property>
+    <property name="mlt_service">avformat</property>
+    <property name="audio_index">0</property>
+    <property name="video_index">-1</property>
+    
+    <!-- DUCKING VOLUME FILTER -->
+    <filter mlt_service="volume" in="0" out="299">
+      <property name="level">
+        0-=0;
+        97-=0;
+        100-=-12;
+        250-=-12;
+        253-=0;
+        299-=0
+      </property>
+    </filter>
+  </producer>
+  
+  <!-- Voice Narration Producer (intermittent) -->
+  <producer id="voice_track" in="0" out="149">
+    <property name="resource">narration.wav</property>
+    <property name="mlt_service">avformat</property>
+    <property name="audio_index">0</property>
+    <property name="video_index">-1</property>
+  </producer>
+  
+  <!-- Blank placeholder for voice track timing -->
+  <producer id="blank" in="0" out="99">
+    <property name="mlt_service">color</property>
+    <property name="resource">0x00000000</property>
+  </producer>
+  
+  <!-- Music Playlist (Track A1 - Background) -->
+  <playlist id="playlist_music">
+    <entry producer="music_track" in="0" out="299"/>
+  </playlist>
+  
+  <!-- Voice Playlist (Track A2 - Narration with timing) -->
+  <playlist id="playlist_voice">
+    <blank length="100"/>
+    <entry producer="voice_track" in="0" out="149"/>
+    <blank length="50"/>
+  </playlist>
+  
+  <!-- Audio Mixing Tractor -->
+  <tractor id="main_audio" in="0" out="299">
+    <multitrack>
+      <track producer="playlist_music"/>
+      <track producer="playlist_voice"/>
+    </multitrack>
+    
+    <!-- Mix transition: combine both audio tracks -->
+    <transition mlt_service="mix" in="0" out="299" 
+                a_track="0" b_track="1" 
+                combine="1" always_active="1">
+      <property name="sum">1</property>
+    </transition>
+  </tractor>
+  
+</mlt>
+```
+
+### Keyframe breakdown explained
+
+The ducking envelope on the music track:
+
+```
+0-=0;      <!-- Frame 0: Full volume, smooth interpolation -->
+97-=0;     <!-- Frame 97: Still full volume (anchor before attack) -->
+100-=-12;  <!-- Frame 100: Ducked to -12dB (3-frame attack) -->
+250-=-12;  <!-- Frame 250: Still ducked (anchor before release) -->
+253-=0;    <!-- Frame 253: Back to full volume (3-frame release) -->
+299-=0     <!-- Frame 299: End at full volume -->
+```
+
+**Timeline visualization (30fps):**
+
+```
+Time:     0.0s    3.23s   3.33s         8.33s   8.43s   10.0s
+Frame:    0       97      100           250     253     299
+          |-------|-------|-------------|-------|-------|
+Volume:   0dB     0dB    -12dB         -12dB   0dB     0dB
+                   ↓attack↓             ↓release↓
+```
+
+## Practical tips and troubleshooting
+
+### Timing attack and release
+
+Convert your desired timing to frames using: `frames = seconds × fps`
+
+| Timing | At 24fps | At 30fps | At 60fps |
+|--------|----------|----------|----------|
+| 50ms (fast attack) | 1.2 | 1.5 | 3 |
+| 100ms (standard attack) | 2.4 | 3 | 6 |
+| 300ms (fast release) | 7.2 | 9 | 18 |
+| 800ms (natural release) | 19.2 | 24 | 48 |
+
+### Anchor keyframes prevent unwanted slopes
+
+When using smooth interpolation (`-=`), always add anchor keyframes at constant values before and after transitions. Without anchors, smooth interpolation may create unwanted curves:
+
+**Correct (with anchors):**
+```xml
+<property name="level">0-=0; 97-=0; 100-=-12; 250-=-12; 253-=0</property>
+```
+
+**Incorrect (no anchors) - may drift:**
+```xml
+<property name="level">0-=-12; 100-=-12; 103-=0</property>
+```
+
+### Multiple ducking regions
+
+For podcasts or videos with multiple narration segments, chain the keyframes:
+
+```xml
+<property name="level">
+  0-=0;
+  <!-- First narration: 2-5 seconds -->
+  57-=0; 60-=-12; 147-=-12; 150-=0;
+  <!-- Second narration: 7-9 seconds -->
+  207-=0; 210-=-12; 267-=-12; 270-=0;
+  299-=0
+</property>
+```
+
+### Recommended duck levels by content type
+
+| Scenario | Duck Level | Attack | Release |
+|----------|------------|--------|---------|
+| Podcast voice over music | -12 to -15 dB | 50-100ms | 500-800ms |
+| Documentary narration | -15 to -18 dB | 100-200ms | 800-1200ms |
+| Sound effect emphasis | -6 to -9 dB | 30-50ms | 200-400ms |
+| Dramatic dialogue | -18 to -24 dB | 50ms | 300-500ms |
+
+### Common issues and solutions
+
+**Music volume doesn't change:**
+- Verify `mlt_service="volume"` is spelled correctly
+- Check that `level` property exists (not `gain` or `volume`)
+- Ensure filter is inside the producer element, not outside
+
+**Abrupt transitions despite smooth interpolation:**
+- Add anchor keyframes at constant values before/after transitions
+- Use `-=` (smooth_tight) instead of `~=` (smooth_loose)
+
+**Crackling or clicks at transition points:**
+- Increase attack/release time (minimum 2-3 frames)
+- Avoid instant (`|=`) interpolation for volume changes
+
+**Filter not working in Shotcut:**
+- Confirm MLT was built with `--enable-gpl` (volume filter requires GPL)
+- Test with `avfilter.volume` as alternative: `<filter mlt_service="avfilter.volume"><property name="av.volume">KEYFRAMES</property></filter>`
+
+## Alternative: FFmpeg preprocessing
+
+For projects requiring true automatic ducking without manual keyframes, preprocess audio with FFmpeg before importing to Shotcut:
+
+```bash
+ffmpeg -i voice.wav -i music.wav -filter_complex \
+  "[1:a][0:a]sidechaincompress=threshold=0.1:ratio=4:attack=10:release=200:level_sc=1[out]" \
+  -map "[out]" ducked_music.wav
+```
+
+Then import `ducked_music.wav` into your MLT project as the pre-ducked background track.

@@ -1299,8 +1299,336 @@ Quando um arquivo de mídia não é encontrado:
 
 ---
 
-## Conclusão
+## 13. Problemas Comuns e Soluções
+
+### Erro "INVALIDE" ou "INVALID" em Producers de Texto
+
+**Sintoma:** Ao criar producers Pango separados e referenciá-los em playlists, o Shotcut mostra "+INVALIDE.txt" na timeline e a track fica preta, bloqueando o vídeo abaixo.
+
+**Causa:** Producers Pango separados (especialmente com markup complexo) podem falhar ao carregar quando referenciados em playlists de tracks separadas. Isso é um problema conhecido no Shotcut/MLT com producers de texto standalone.
+
+**❌ Abordagem INCORRETA (causa erro):**
+```xml
+<!-- NÃO FAÇA ISSO -->
+<producer id="text_0" out="299">
+  <property name="mlt_service">pango</property>
+  <property name="markup">&lt;span font='Sans Bold 72'&gt;Texto&lt;/span&gt;</property>
+  <property name="text">Meu Texto</property>
+</producer>
+
+<playlist id="text_playlist">
+  <entry producer="text_0" in="0" out="299"/>
+</playlist>
+
+<multitrack>
+  <track producer="video_playlist"/>
+  <track producer="text_playlist"/>  <!-- CAUSA INVALIDE -->
+</multitrack>
+```
+
+**✅ Abordagem CORRETA (funciona):**
+```xml
+<!-- FAÇA ASSIM: aplique filtro de texto diretamente nos entries -->
+<playlist id="video_playlist">
+  <entry producer="video_clip" in="0" out="299">
+    <filter>
+      <property name="mlt_service">qtext</property>
+      <property name="argument">Meu Texto Aqui</property>
+      <property name="family">Sans</property>
+      <property name="size">64</property>
+      <property name="weight">700</property>
+      <property name="fgcolour">0xffffffff</property>
+      <property name="bgcolour">0xcc000000</property>
+      <property name="olcolour">0x000000ff</property>
+      <property name="outline">2</property>
+      <property name="pad">20</property>
+      <property name="halign">left</property>
+      <property name="valign">bottom</property>
+      <property name="geometry">0=100/900:800x80;299=-700/900:800x80</property>
+    </filter>
+  </entry>
+</playlist>
+
+<multitrack>
+  <track producer="video_playlist"/>  <!-- Texto embutido, funciona! -->
+</multitrack>
+```
+
+### Texto Animado (Scrolling Text)
+
+Para criar texto que desliza pela tela (como um ticker de notícias), use o filtro `qtext` com propriedade `geometry` animada:
+
+```xml
+<entry producer="video" in="0" out="599">
+  <filter>
+    <property name="mlt_service">qtext</property>
+    <property name="argument">FASSounds - Nome da Música</property>
+    <property name="family">Sans</property>
+    <property name="size">64</property>
+    <property name="weight">700</property>
+    <property name="fgcolour">0xffffffff</property>
+    <property name="bgcolour">0xcc000000</property>
+    <property name="outline">2</property>
+    <property name="pad">20</property>
+    <property name="halign">left</property>
+    <property name="valign">bottom</property>
+    <!-- Scroll da direita para esquerda em 12 segundos (360 frames @ 30fps) -->
+    <property name="geometry">0=2020/972:800x80;360=-800/972:800x80</property>
+  </filter>
+</entry>
+```
+
+**Formato do geometry para animação:**
+- `frame=X/Y:WxH` - posição e tamanho em cada keyframe
+- Use valores X negativos para posicionar fora da tela à esquerda
+- Use valores X maiores que a largura para posicionar fora à direita
+- Y em pixels ou porcentagem da altura (ex: 90% da altura = 972 pixels em 1080p)
+
+### Problema de Posicionamento: Texto Saindo da Tela
+
+**Sintoma:** Textos longos aparecem cortados ou completamente fora da tela (especialmente pela esquerda), mesmo quando configurados para alinhar à direita.
+
+**Causa:** Quando você calcula a posição X baseada no comprimento estimado do texto, textos muito longos resultam em valores X negativos, fazendo o texto começar fora da área visível.
+
+**❌ Abordagem INCORRETA:**
+```python
+# Calcular X baseado no comprimento do texto
+estimated_text_width = len(text) * (font_size * 0.6)
+x_pos = screen_width - margin_right - estimated_text_width  # Pode ficar negativo!
+geometry = f"0={int(x_pos)}/{y_pos}:800x120"
+```
+
+**Exemplo do problema:**
+```
+Texto: "FASSounds - Midnight Works (Chill Cozy Lofi)" (44 caracteres)
+Largura estimada: 44 * (96 * 0.6) = 2534px
+X calculado: 1920 - 50 - 2534 = -664px ❌ (NEGATIVO!)
+Resultado: Texto começa fora da tela pela esquerda
+```
+
+**✅ Abordagem CORRETA:**
+```xml
+<!-- Use uma caixa que cobre toda (ou quase toda) a largura da tela -->
+<!-- O alinhamento (halign) posiciona o texto DENTRO da caixa -->
+<entry producer="video" in="0" out="599">
+  <filter>
+    <property name="mlt_service">qtext</property>
+    <property name="argument">FASSounds - Midnight Works (Chill Cozy Lofi)</property>
+    <property name="family">Sans</property>
+    <property name="size">96</property>
+    <property name="weight">700</property>
+    <property name="halign">right</property>  <!-- Alinha à DIREITA dentro da caixa -->
+    <property name="valign">bottom</property>
+    <!-- X=0, Largura=1870 (tela toda menos 50px de margem direita) -->
+    <property name="geometry">0=0/910:1870x120</property>
+  </filter>
+</entry>
+```
+
+**Implementação em Python (corrigida):**
+```python
+# Posição fixa que funciona para QUALQUER tamanho de texto
+x_pos = 0  # Começar no início da tela
+box_width = WIDTH - TEXT_MARGIN_RIGHT  # 1920 - 50 = 1870px
+box_height = 120
+y_pos = HEIGHT - TEXT_MARGIN_BOTTOM - box_height  # 1080 - 50 - 120 = 910
+
+geometry = f"0={x_pos}/{y_pos}:{box_width}x{box_height}"
+# Resultado: "0=0/910:1870x120"
+# A propriedade halign="right" garante que o texto fica à direita DENTRO da caixa
+```
+
+**Princípio chave:**
+- A propriedade `geometry` define a **caixa de renderização** (X/Y/Width/Height)
+- As propriedades `halign` e `valign` controlam o **alinhamento do texto DENTRO dessa caixa**
+- Para texto alinhado à direita: use caixa grande + `halign="right"` ao invés de calcular X baseado no tamanho do texto
+
+**Animação com texto flutuante (movimento vertical):**
+```python
+# Para animação vertical, apenas varie o Y mantendo X e Width fixos
+def get_y_position(frame_number):
+    cycle_position = (frame_number % cycle_frames) / cycle_frames
+    sine_value = math.sin(cycle_position * 2 * math.pi)
+    y_offset = sine_value * amplitude  # Ex: amplitude = 30px
+    return y_base - y_offset
+
+# Gerar keyframes
+keyframes = []
+for frame in [0, 15, 30, 45, 60]:  # Keyframes a cada 0.5s @ 30fps
+    y = get_y_position(frame)
+    keyframes.append(f"{frame}~=0/{int(y)}:1870x120")
+
+geometry = ";".join(keyframes)
+# Resultado: "0~=0/910:1870x120;15~=0/880:1870x120;30~=0/910:1870x120;..."
+```
+
+### Layers de Cor Transparente Bloqueando Vídeo
+
+**Problema:** Ao criar producers `colour` transparentes ou semi-transparentes em tracks separadas, o vídeo abaixo não renderiza.
+
+**Solução:** Evite usar producers colour transparentes em tracks separadas. Se precisar de uma camada de cor semi-transparente, aplique como filtro no próprio vídeo:
+
+```xml
+<!-- Aplicar vinheta ou overlay de cor diretamente no vídeo -->
+<entry producer="video" in="0" out="299">
+  <filter>
+    <property name="mlt_service">frei0r.vignette</property>
+    <property name="0">0.5</property>  <!-- aspect -->
+    <property name="1">0.3</property>  <!-- clear center -->
+    <property name="2">0.2</property>  <!-- softness -->
+  </filter>
+</entry>
+```
+
+### Problemas com Markup Pango
+
+**Problema:** Caracteres especiais em markup Pango causam erro de parsing.
+
+**Solução 1 - Usar CDATA:**
+```xml
+<property name="markup"><![CDATA[<span font='Sans Bold 72' foreground='white'>Texto & Símbolos < > "</span>]]></property>
+```
+
+**Solução 2 - Escapar caracteres XML:**
+```xml
+<property name="markup">&lt;span font='Sans Bold 72'&gt;Texto &amp; Símbolos&lt;/span&gt;</property>
+```
+
+**Solução 3 - Usar qtext sem markup (recomendado):**
+```xml
+<filter>
+  <property name="mlt_service">qtext</property>
+  <property name="argument">Texto simples sem markup</property>
+  <!-- Estilização via propriedades individuais -->
+</filter>
+```
+
+### Otimização para YouTube (2026)
+
+Para projetos destinados ao YouTube, use estas configurações no profile:
+
+```xml
+<profile description="Full HD 1080p 30fps YouTube"
+         width="1920" height="1080"
+         progressive="1"
+         sample_aspect_num="1" sample_aspect_den="1"
+         display_aspect_num="16" display_aspect_den="9"
+         frame_rate_num="30" frame_rate_den="1"
+         colorspace="709"/>
+```
+
+**Configurações de export recomendadas:**
+- **Formato:** MP4
+- **Codec de vídeo:** H.264 (libx264)
+- **Bitrate:** 8000k-12000k para 1080p 30fps
+- **Rate control:** Quality-based VBR, qualidade 55-60%
+- **Codec de áudio:** AAC
+- **Bitrate de áudio:** 192k-256k
+
+**Notas importantes:**
+- 1080p 30fps é o padrão mais usado e recomendado
+- 4K requer bitrate de 35-68 Mbps
+- Evite 1080p 24fps (considere usar 1440p ou 4K se possível)
+- 60fps não requer bitrate adicional comparado a 30fps no YouTube
+
+### Problemas com Transitions entre Tracks
+
+**Sintoma:** Vídeo não aparece ou fica preto mesmo com transitions configuradas.
+
+**Causa:** Ordem incorreta das transitions ou falta de transition de composição.
+
+**Solução:** Sempre inclua estas transitions para composição multi-track:
+
+```xml
+<tractor id="tractor0">
+  <multitrack>
+    <track producer="background"/>     <!-- Track 0 -->
+    <track producer="audio" hide="video"/>  <!-- Track 1 -->
+    <track producer="video"/>          <!-- Track 2 -->
+  </multitrack>
+
+  <!-- Mix de áudio -->
+  <transition>
+    <property name="a_track">0</property>
+    <property name="b_track">1</property>
+    <property name="mlt_service">mix</property>
+    <property name="sum">1</property>
+  </transition>
+
+  <!-- Composição de vídeo (OBRIGATÓRIA) -->
+  <transition>
+    <property name="a_track">0</property>
+    <property name="b_track">2</property>
+    <property name="mlt_service">frei0r.cairoblend</property>
+  </transition>
+
+  <!-- Mix de áudio do vídeo -->
+  <transition>
+    <property name="a_track">0</property>
+    <property name="b_track">2</property>
+    <property name="mlt_service">mix</property>
+    <property name="sum">1</property>
+  </transition>
+</tractor>
+```
+
+### Emojis e Caracteres Unicode
+
+**Problema:** Emojis podem causar problemas de encoding e renderização em filtros de texto.
+
+**Solução:** Evite usar emojis em propriedades `argument` ou `text`. Se necessário usar símbolos:
+- Use caracteres Unicode básicos em vez de emojis
+- Teste sempre a renderização antes de exportar
+- Prefira símbolos de fonte padrão (♪ ♫ ♬ ▶ ◼ ●)
+
+---
+
+## 14. Recursos e Referências Online
+
+### Documentação Oficial
+
+- **MLT Framework Documentation**: https://mltframework.org/docs/mltxml/
+- **MLT Plugins Reference**: https://www.mltframework.org/plugins/
+- **Shotcut MLT XML Annotations**: https://www.shotcut.org/notes/mltxml-annotations/
+
+### Referências Específicas de Filtros
+
+- **Producer Pango**: https://www.mltframework.org/plugins/ProducerPango/
+- **Filter qtext**: https://www.mltframework.org/plugins/FilterQtext/
+- **Filter dynamictext**: https://www.mltframework.org/plugins/FilterDynamictext/
+- **Filter affine**: https://www.mltframework.org/plugins/FilterAffine/
+
+### Fórum e Comunidade Shotcut
+
+- **Shotcut Forum**: https://forum.shotcut.org/
+- **Text: Simple Video Filter Documentation**: https://forum.shotcut.org/t/text-simple-video-filter/12888
+- **Animated Text Templates**: https://forum.shotcut.org/t/new-animated-text-template/25842
+- **Scrolling Text Discussion**: https://forum.shotcut.org/t/scrolling-text-ticker/987
+
+### GitHub e Repositórios
+
+- **Shotcut GitHub Issues**: https://github.com/mltframework/shotcut/issues
+- **MLT Framework GitHub**: https://github.com/mltframework/mlt
+- **Scrolling Credits Example (Gist)**: https://gist.github.com/qubodup/28dc92b1609a9901abde9bbda9f0239f
+
+### Recursos de Otimização para YouTube (2026)
+
+- **YouTube Upload Encoding Settings**: https://support.google.com/youtube/answer/1722171
+- **Best Upload Settings 2026**: https://www.zebgardner.com/photo-and-video-editing/2026-update-best-upload-settings-for-youtube
+- **YouTube Bitrate Recommendations**: https://support.google.com/youtube/answer/2853702
+
+### Problemas Conhecidos e Soluções
+
+- **INVALID Producer Error**: https://github.com/mltframework/shotcut/issues/198
+- **Transparency Issues**: https://github.com/mltframework/shotcut/issues/904
+- **Open MLT XML as Clip Problems**: https://forum.shotcut.org/t/open-xml-mlt-as-a-clip-fail-to-open/50760
+
+---
+
+## 15. Conclusão
 
 Este documento fornece a base técnica completa para criar projetos MLT XML válidos que funcionam no Shotcut. Os pontos-chave são: **sempre incluir o profile com todos atributos obrigatórios**, **definir producers antes de referenciá-los**, **usar a estrutura playlist→tractor→multitrack→track para multi-faixas**, e **adicionar transitions tanto para composição de vídeo (frei0r.cairoblend) quanto para mixagem de áudio (mix)**. Para projetos Shotcut-compatíveis, inclua as propriedades `shotcut:*` documentadas e mantenha a estrutura com `main_bin` e `background` playlists.
 
 A sintaxe de keyframes (`frame=valor` ou `frame~=valor` para smooth) permite animações complexas em qualquer parâmetro numérico dos filtros. O formato de geometria `X/Y:WxH:opacity` ou `X Y W H opacity` é usado consistentemente em transformações e composições.
+
+**Importante:** Evite criar producers Pango separados para texto - sempre aplique filtros de texto (`qtext`) diretamente nos entries de vídeo para evitar o erro "INVALIDE". Esta é uma das descobertas mais importantes documentadas neste guia baseada em testes extensivos e pesquisa na comunidade Shotcut/MLT.
